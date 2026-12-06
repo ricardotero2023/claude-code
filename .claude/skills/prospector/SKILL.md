@@ -1,41 +1,62 @@
 ---
 name: prospector
-description: "Scrapes local business leads from Google Maps using Apify and creates an Airtable base with all relevant data and a WhatsApp URL field per lead. Use when the user says /prospector, wants to prospect leads, scrape businesses into Airtable, or build a lead database. Requires: Apify API key, Airtable personal access token, niche and zone."
+description: "Scrapes local business leads from Google Maps using Apify and creates an Airtable base with all relevant data and a WhatsApp URL field per lead. Use when the user says /prospector, wants to prospect leads, scrape businesses into Airtable, or build a lead database. Requires APIFY_TOKEN and AIRTABLE_TOKEN set by the user outside the chat, plus niche and zone."
 ---
 
 # Skill: Prospector
 
 Scrapes Google Maps leads via Apify → crea una base Airtable `Leads [Nicho] [Zona]` con datos relevantes y un campo WhatsApp con link directo por lead.
 
-## Inputs requeridos
+## Credenciales
 
-Pedí al usuario lo que falte antes de ejecutar:
+El script lee dos variables: `APIFY_TOKEN` y `AIRTABLE_TOKEN`. Las busca primero
+en el entorno y, si faltan, en `~/.config/prospector/env` (una por línea,
+formato `KEY=valor`).
 
-| Input | Cómo obtenerlo |
+**Nunca pidas los tokens en el chat ni los pongas en un comando.** Lo que se
+escribe en la conversación o en la línea de comandos queda en el historial.
+Si faltan, el script se detiene con un aviso: pide al usuario que cree el
+archivo él mismo, desde su terminal y fuera de la conversación:
+
+```bash
+mkdir -p ~/.config/prospector
+cat > ~/.config/prospector/env   # pegar las dos líneas y cerrar con Ctrl+D
+chmod 600 ~/.config/prospector/env
+```
+
+| Variable | Dónde se obtiene |
 |---|---|
-| `APIFY_KEY` | apify.com → Account → Integrations → API token |
-| `AIRTABLE_TOKEN` | airtable.com/create/tokens — scopes: `schema.bases:write`, `data.records:write`, `schema.bases:read` |
-| `niche` | Ej: "clínicas dentales", "restaurantes", "inmobiliarias" |
-| `zone` | Ej: "Madrid", "Buenos Aires", "Miami" |
-| `max_results` | Opcional, default 200 |
-| `workspace_id` | Opcional — auto-detectado; si falla, abrí cualquier base en Airtable y mirá la URL |
+| `APIFY_TOKEN` | apify.com → Settings → API & Integrations |
+| `AIRTABLE_TOKEN` | airtable.com/create/tokens. Scopes: `schema.bases:write`, `schema.bases:read`, `data.records:write` |
+
+## Inputs
+
+Pide al usuario lo que falte antes de ejecutar:
+
+| Input | Notas |
+|---|---|
+| `niche` | Ej.: "clínicas dentales", "restaurantes", "inmobiliarias" |
+| `zone` | Ej.: "Madrid", "Valencia", "Sevilla" |
+| `max_results` | Opcional, 200 por defecto |
+| `workspace_id` | Opcional. Se detecta solo; si falla, abre cualquier base en Airtable y copia el `wsp…` de la URL |
 
 ## Ejecución
 
-1. Instalar dependencia: `pip3 install requests -q`
-2. Escribir el script a `/tmp/prospector.py` (ver sección "Script" al final de este archivo)
-3. Correr:
+El script está en este mismo directorio. Ejecútalo desde ahí, sin copiarlo a
+otro sitio:
 
 ```bash
-python3 /tmp/prospector.py \
-  --apify-key "APIFY_KEY" \
-  --airtable-token "AIRTABLE_TOKEN" \
+pip3 install -q requests
+python3 .claude/skills/prospector/prospector.py \
   --niche "NICHE" \
   --zone "ZONE" \
   --max-results 200
 ```
 
-4. Si falla con `workspace_id not found`, agregar `--workspace-id "wspXXXXXXXX"`.
+La ruta es relativa a la raíz del repositorio. Si la skill está instalada en
+`~/.claude/skills/`, usa `~/.claude/skills/prospector/prospector.py`.
+
+Si falla con `workspace_id not found`, añade `--workspace-id "wspXXXXXXXX"`.
 
 ### Requisitos de red
 
@@ -85,16 +106,10 @@ La API de Airtable no soporta crear campos Button programáticamente. El script 
 
 | Error | Causa | Solución |
 |---|---|---|
-| Apify 401 | API key inválida | Verificar en apify.com |
+| Faltan credenciales | `APIFY_TOKEN` o `AIRTABLE_TOKEN` sin definir | Ver «Credenciales»; no pedirlos en el chat |
+| Apify 401 | Token inválido | Verificar en apify.com |
 | Apify FAILED / 0 resultados | Scraper falló o término sin resultados | Reintentar con nicho más genérico |
 | Airtable 403 | Token sin permisos | Agregar scopes `schema.bases:write`, `data.records:write`, `schema.bases:read` |
 | workspace_id not found | Sin bases existentes para auto-detectar | Crear una base vacía en Airtable primero, o pasar `--workspace-id` |
 | ProxyError / 403 al CONNECT | Host bloqueado por la política de red del entorno | Ejecutar en local (ver "Requisitos de red") |
 
----
-
-## Script
-
-Cuando el usuario pida ejecutar el skill, escribí el contenido de
-[`prospector.py`](prospector.py) en `/tmp/prospector.py` usando la herramienta
-Write o Bash, y luego ejecutalo con los parámetros provistos.

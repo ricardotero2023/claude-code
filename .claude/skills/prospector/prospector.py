@@ -1,14 +1,62 @@
 #!/usr/bin/env python3
 """
 Prospector: Scrape Google Maps leads via Apify → Airtable base con botón WhatsApp
-Usage: python prospector.py --apify-key KEY --airtable-token TOKEN --niche NICHE --zone ZONE
+Usage: python3 prospector.py --niche NICHE --zone ZONE
+
+Las credenciales se leen de las variables de entorno APIFY_TOKEN y
+AIRTABLE_TOKEN o, si faltan, del archivo ~/.config/prospector/env
+(líneas KEY=VALUE). Nunca se pasan por línea de comandos.
 """
 import argparse
+import os
 import time
 import sys
 import requests
 
 ACTOR_ID = "nwua9Gu5YrADL7ZDj"  # compass/crawler-google-places
+APIFY_API = "https://api.apify.com/v2"
+ENV_FILE = os.path.expanduser("~/.config/prospector/env")
+
+
+# ─── Credenciales ─────────────────────────────────────────────────────────────
+
+def _read_env_file(path):
+    values = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, _, value = line.partition("=")
+                key = key.strip()
+                if key.startswith("export "):
+                    key = key[len("export "):].strip()
+                values[key] = value.strip().strip('"').strip("'")
+    except FileNotFoundError:
+        pass
+    return values
+
+
+def load_credentials():
+    """Devuelve (apify_token, airtable_token) sin imprimirlos nunca."""
+    file_values = _read_env_file(ENV_FILE)
+    apify = os.environ.get("APIFY_TOKEN") or file_values.get("APIFY_TOKEN")
+    airtable = os.environ.get("AIRTABLE_TOKEN") or file_values.get("AIRTABLE_TOKEN")
+    missing = [n for n, v in (("APIFY_TOKEN", apify), ("AIRTABLE_TOKEN", airtable)) if not v]
+    if missing:
+        sys.exit(
+            f"❌ Faltan credenciales: {', '.join(missing)}.\n"
+            f"   Defínelas como variables de entorno o en {ENV_FILE}\n"
+            "   (una por línea, formato KEY=valor). No las pegues en el chat."
+        )
+    return apify, airtable
+
+
+def _check(r, service):
+    """Como raise_for_status, pero sin volcar URL ni cabeceras al error."""
+    if r.status_code >= 400:
+        sys.exit(f"❌ {service} respondió {r.status_code}: {r.text[:200]}")
 
 
 # ─── Geocoding ────────────────────────────────────────────────────────────────
@@ -37,6 +85,11 @@ def geocode_zone(zone):
 # ─── Apify ────────────────────────────────────────────────────────────────────
 
 def scrape_leads(api_key, niche, zone, max_results):
+    # El token va en la cabecera Authorization, nunca en la URL: así no aparece
+    # en mensajes de error, logs de proxies ni historiales.
+    apify = requests.Session()
+    apify.headers["Authorization"] = f"Bearer {api_key}"
+
     query = f"{niche} en {zone}"
     print(f"🔍 Scrapeando '{niche}' en '{zone}'...")
 
@@ -61,23 +114,14 @@ def scrape_leads(api_key, niche, zone, max_results):
         payload["lng"] = lng
         payload["zoom"] = 12
 
-    r = requests.post(
-        f"https://api.apify.com/v2/acts/{ACTOR_ID}/runs",
-        params={"token": api_key},
-        json=payload,
-        timeout=30,
-    )
-    r.raise_for_status()
+    r = apify.post(f"{APIFY_API}/acts/{ACTOR_ID}/runs", json=payload, timeout=30)
+    _check(r, "Apify")
     run_id = r.json()["data"]["id"]
     print(f"   Run: {run_id}")
 
     while True:
-        r = requests.get(
-            f"https://api.apify.com/v2/actor-runs/{run_id}",
-            params={"token": api_key},
-            timeout=15,
-        )
-        r.raise_for_status()
+        r = apify.get(f"{APIFY_API}/actor-runs/{run_id}", timeout=15)
+        _check(r, "Apify")
         data = r.json()["data"]
         status = data["status"]
         count = data.get("stats", {}).get("itemCount", 0)
@@ -91,12 +135,8 @@ def scrape_leads(api_key, niche, zone, max_results):
             sys.exit(f"❌ Apify falló: {status}")
         time.sleep(8)
 
-    r = requests.get(
-        f"https://api.apify.com/v2/actor-runs/{run_id}/dataset/items",
-        params={"token": api_key},
-        timeout=60,
-    )
-    r.raise_for_status()
+    r = apify.get(f"{APIFY_API}/actor-runs/{run_id}/dataset/items", timeout=60)
+    _check(r, "Apify")
     leads = r.json()
 
     if country_code:
@@ -168,7 +208,7 @@ def create_base(token, name, workspace_id):
         "tables": [{"name": "Leads", "fields": _base_fields()}],
     }
     r = requests.post("https://api.airtable.com/v0/meta/bases", headers=headers, json=payload, timeout=30)
-    r.raise_for_status()
+    _check(r, "Airtable")
 
     data = r.json()
     base_id = data["id"]
@@ -268,26 +308,25 @@ def upload_records(token, base_id, table_id, leads):
 
 def main():
     p = argparse.ArgumentParser(description="Scrape leads → Airtable con botón WhatsApp")
-    p.add_argument("--apify-key",       required=True,  help="Apify API token")
-    p.add_argument("--airtable-token",  required=True,  help="Airtable personal access token")
     p.add_argument("--niche",           required=True,  help='Ej: "clínicas dentales"')
     p.add_argument("--zone",            required=True,  help='Ej: "Madrid"')
     p.add_argument("--max-results",     type=int, default=200)
     p.add_argument("--workspace-id",    default=None,   help="Airtable workspace ID (auto-detectado si se omite)")
     args = p.parse_args()
+    apify_token, airtable_token = load_credentials()
 
     base_name = f"Leads {args.niche.title()} {args.zone.title()}"
 
-    leads = scrape_leads(args.apify_key, args.niche, args.zone, args.max_results)
+    leads = scrape_leads(apify_token, args.niche, args.zone, args.max_results)
     if not leads:
         sys.exit("❌ Apify no devolvió resultados. Probá con un nicho o zona diferente.")
 
-    workspace_id = args.workspace_id or get_workspace_id(args.airtable_token)
+    workspace_id = args.workspace_id or get_workspace_id(airtable_token)
     print(f"   Workspace: {workspace_id}")
 
-    base_id, table_id = create_base(args.airtable_token, base_name, workspace_id)
+    base_id, table_id = create_base(airtable_token, base_name, workspace_id)
 
-    uploaded = upload_records(args.airtable_token, base_id, table_id, leads)
+    uploaded = upload_records(airtable_token, base_id, table_id, leads)
 
     print(f"\n✅ Listo! {uploaded}/{len(leads)} leads en '{base_name}'")
     print(f"🔗 https://airtable.com/{base_id}")
